@@ -1,0 +1,87 @@
+# Contrôles déterministes appliqués par app.py (fonction controler).
+# Seuls les contrôles avec actif: true apparaissent dans les résultats.
+# Le libellé doit rester identique à celui du code : c'est la clé de correspondance.
+version: 1.0.0
+date: 2026-12-08
+
+controles:
+  # --- Complétude
+  - id: champs_obligatoires
+    famille: Complétude
+    libelle: Champs obligatoires de l'export
+    description: Vérifie que les 12 champs obligatoires de l'export PromoMats sont renseignés.
+    actif: true
+
+  # --- Cohérence export / support lu
+  - id: numero_visa
+    famille: Cohérence
+    libelle: Numéro de visa
+    description: Compare le visa de l'export au visa imprimé sur le support (valeur ancrée dans le texte OCR).
+    actif: true
+
+  - id: code_document
+    famille: Cohérence
+    libelle: Code document
+    description: Compare le code imprimé à l'identifiant du document dans PromoMats.
+    actif: true
+
+  - id: produit_promu
+    famille: Cohérence
+    libelle: Produit promu
+    description: Vérifie que le produit principal de l'export apparaît dans le support.
+    actif: true
+
+  - id: cis_visa
+    famille: Cohérence
+    libelle: CIS du visa / spécialités déclarées
+    description: Vérifie le CIS porté par le visa contre le référentiel et les spécialités déclarées (règle ANSM un seul CIS par visa).
+    actif: true
+
+  - id: laboratoire
+    famille: Cohérence
+    libelle: Laboratoire
+    description: Compare l'exploitant nommé sur le support au titulaire de l'AMM.
+    actif: true
+
+  # --- Actualité : support et export comparés au référentiel
+  - id: statut_amm
+    famille: Actualité
+    libelle: Statut de l'AMM
+    description: Vérifie que l'AMM du CIS principal est valide dans le référentiel.
+    actif: true
+
+  - id: taux_remboursement
+    famille: Actualité
+    libelle: Taux de remboursement
+    description: Compare la mention de remboursement du support au taux du référentiel.
+    actif: true
+
+  - id: prix_public
+    famille: Actualité
+    libelle: Prix public
+    description: Compare le prix imprimé au prix hors honoraire de dispensation du référentiel.
+    actif: true
+
+  - id: validite_visa
+    famille: Actualité
+    libelle: Validité du visa
+    description: Estime la fin de validité du visa (dépôt + 2 mois d'instruction + 2 ans) et la croise avec le statut PromoMats.
+    actif: true
+
+  - id: date_expiration
+    famille: Actualité
+    libelle: Date d'expiration PromoMats
+    description: Vérifie que la date d'expiration PromoMats ne dépasse pas la validité estimée du visa.
+    actif: true
+
+  - id: version_rcp
+    famille: Actualité
+    libelle: Version du RCP de référence
+    description: Compare la date du RCP de référence du support au RCP en vigueur.
+    actif: true
+
+  - id: population_indication
+    famille: Actualité
+    libelle: Population de l'indication
+    description: Compare l'âge minimal de l'indication lu sur le support à celui de l'AMM en vigueur.
+    actif: true

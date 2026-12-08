@@ -1,0 +1,62 @@
+{
+  "_lisez_moi": "Export PromoMats SIMULÉ pour la démo. Les supports (PDF) sont réels et publics ; les métadonnées ci-dessous sont inventées et contiennent des erreurs volontaires. Elles ne reflètent pas le contenu des vaults des laboratoires cités.",
+  "supports": [
+    {
+      "ID_Document": "MAT-FR-2404678",
+      "Titre_Support": "Fiche posologique MenQuadfi",
+      "Type_Support": "Fiche posologique",
+      "Produit_Principal": "MENQUADFI",
+      "CIS_Produits": ["63064137"],
+      "Pays": "France",
+      "Audience": "Médecins généralistes, pédiatres",
+      "Canal": "",
+      "Statut": "Approuvé pour diffusion",
+      "Date_Approbation": "2025-04-15",
+      "Date_Expiration": "2027-03-31",
+      "Numero_Visa": "25/01/63064137/PM/001",
+      "Date_RCP_Reference": "2025-01-15",
+      "Taux_Remboursement": "65 %",
+      "Prix_Public": "39,22 €",
+      "Fichier": "MAT-FR-2404678_Fiche_Posologique_MenQuadfi_Sanofi_2025-04.pdf",
+      "Pages_Utiles": []
+    },
+    {
+      "ID_Document": "MAT-FR-2302904",
+      "Titre_Support": "Fiche Beyfortus, posologie et modalités de commande",
+      "Type_Support": "Fiche posologique",
+      "Produit_Principal": "BEYFORTUS",
+      "CIS_Produits": ["62438151", "65150617"],
+      "Pays": "France",
+      "Audience": "Pharmaciens d'officine, pédiatres",
+      "Canal": "Visite médicale",
+      "Statut": "Approuvé pour diffusion",
+      "Date_Approbation": "2023-08-31",
+      "Date_Expiration": "2027-08-30",
+      "Numero_Visa": "23/07/62438151/PM/006",
+      "Date_RCP_Reference": "2023-07-19",
+      "Taux_Remboursement": "Non remboursé",
+      "Prix_Public": "",
+      "Fichier": "MAT-FR-2302904_Fiche_Beyfortus_Sanofi_2023-07.pdf",
+      "Pages_Utiles": []
+    },
+    {
+      "ID_Document": "PP-A1G-FRA-0135",
+      "Titre_Support": "Annonce Abrysvo, programme congrès Gynazur 2025",
+      "Type_Support": "Annonce presse",
+      "Produit_Principal": "ABRYSVO",
+      "CIS_Produits": ["60990140"],
+      "Pays": "France",
+      "Audience": "Gynécologues, sages-femmes",
+      "Canal": "Congrès (programme imprimé)",
+      "Statut": "Approuvé pour diffusion",
+      "Date_Approbation": "2024-09-10",
+      "Date_Expiration": "2026-06-30",
+      "Numero_Visa": "24/04/60990410/PM/001",
+      "Date_RCP_Reference": "2024-06-15",
+      "Taux_Remboursement": "30 %",
+      "Prix_Public": "",
+      "Fichier": "PP-A1G-FRA-0135_Programme_Gynazur_2025_annonce_Abrysvo_Pfizer.pdf",
+      "Pages_Utiles": [2]
+    }
+  ]
+}

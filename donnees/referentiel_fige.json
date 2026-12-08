@@ -1,0 +1,66 @@
+{
+  "_lisez_moi": "Référentiel figé pour la démo, relevé le 05/12/2026. Source principale : base de données publique des médicaments (pages mises à jour le 30/11/2026). Les événements RCP proviennent de l'EMA et de Vidal. À rafraîchir avant chaque session de formation.",
+  "date_releve": "2026-12-05",
+  "specialites": {
+    "63064137": {
+      "denomination": "MENQUADFI, solution injectable. Vaccin méningococcique conjugué des groupes A, C, W et Y",
+      "titulaire": "SANOFI WINTHROP INDUSTRIE",
+      "statut_amm": "Valide",
+      "cip": "34009 302 442 1 0",
+      "prix_hors_honoraire": 39.22,
+      "honoraire_dispensation": 1.02,
+      "prix_honoraire_compris": 40.24,
+      "taux_remboursement": "65 %",
+      "agrement_collectivites": true,
+      "rcp_en_vigueur": "2026-07-24",
+      "age_minimum_indication_mois": 1.5,
+      "evenements": ["Extension d'indication aux nourrissons dès 6 semaines (avis CHMP du 25/06/2026, décision CE 2026). RCP du 24/07/2026."],
+      "source": "https://base-donnees-publique.medicaments.gouv.fr/medicament/63064137/extrait"
+    },
+    "62438151": {
+      "denomination": "BEYFORTUS 50 mg, solution injectable en seringue préremplie",
+      "titulaire": "SANOFI WINTHROP INDUSTRIE",
+      "statut_amm": "Valide",
+      "cip": "34009 302 685 9 9",
+      "prix_hors_honoraire": 401.80,
+      "honoraire_dispensation": 1.02,
+      "prix_honoraire_compris": 402.82,
+      "taux_remboursement": "65 %",
+      "agrement_collectivites": true,
+      "rcp_en_vigueur": null,
+      "age_minimum_indication_mois": null,
+      "evenements": ["Inscription au remboursement après la diffusion du support (30 % en 2024, 65 % sur la BDPM au 30/11/2026)."],
+      "source": "https://base-donnees-publique.medicaments.gouv.fr/medicament/62438151/extrait"
+    },
+    "65150617": {
+      "denomination": "BEYFORTUS 100 mg, solution injectable en seringue préremplie",
+      "titulaire": "SANOFI WINTHROP INDUSTRIE",
+      "statut_amm": "Valide",
+      "cip": null,
+      "prix_hors_honoraire": null,
+      "honoraire_dispensation": null,
+      "prix_honoraire_compris": null,
+      "taux_remboursement": null,
+      "agrement_collectivites": null,
+      "rcp_en_vigueur": null,
+      "age_minimum_indication_mois": null,
+      "evenements": [],
+      "source": "https://agence-prd.ansm.sante.fr/php/ecodex/extrait.php?specid=65150617"
+    },
+    "60990140": {
+      "denomination": "ABRYSVO, poudre et solvant pour solution injectable. Vaccin du virus respiratoire syncytial (bivalent, recombinant)",
+      "titulaire": "PFIZER EUROPE MA EEIG",
+      "statut_amm": "Valide",
+      "cip": "34009 302 755 7 3",
+      "prix_hors_honoraire": 196.10,
+      "honoraire_dispensation": 1.02,
+      "prix_honoraire_compris": 197.12,
+      "taux_remboursement": "65 %",
+      "agrement_collectivites": true,
+      "rcp_en_vigueur": null,
+      "age_minimum_indication_mois": null,
+      "evenements": [],
+      "source": "https://base-donnees-publique.medicaments.gouv.fr/medicament/60990140/extrait"
+    }
+  }
+}
