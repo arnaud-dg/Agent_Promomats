@@ -1,13 +1,19 @@
 # Démo « Contrôle des métadonnées PromoMats »
 
-Interface HTML de démonstration, en lecture seule. Un bouton « Lancer l'analyse » enchaîne, pour chacun des trois supports réels du dossier PromoMats : lecture OCR par Mistral, extraction structurée par Mistral, puis contrôles déterministes contre l'export PromoMats simulé et le référentiel figé.
+Interface Streamlit de démonstration, en lecture seule. Un bouton « Lancer l'analyse » enchaîne, pour chacun des trois supports réels du dossier `supports/` : lecture OCR par Mistral, extraction structurée par Mistral, puis contrôles déterministes contre l'export PromoMats simulé et le référentiel figé.
 ## Lancement
 
 1. Copier `.env.example` en `.env` et y renseigner `MISTRAL_API_KEY`. Le `.env` ne doit jamais être partagé ni versionné (il est exclu par `.gitignore`).
-2. Double-cliquer sur `Lancer_demo.bat`. Au premier lancement, il crée un environnement `.venv` et installe Flask, requests et python-dotenv.
-3. Le navigateur s'ouvre sur http://127.0.0.1:5055. Cliquer sur « Lancer l'analyse ».
+2. Double-cliquer sur `Lancer_demo.bat`. Au premier lancement, il crée un environnement `.venv` et installe les dépendances de `requirements.txt`.
+3. Le navigateur s'ouvre sur http://localhost:8501. Cliquer sur « Lancer l'analyse ».
 
-Sans le .bat : `pip install -r requirements.txt` puis `python app.py`.
+Sans le .bat : `pip install -r requirements.txt` puis `streamlit run app.py`.
+
+Sur Streamlit Community Cloud : fichier principal `app.py`, et la clé dans les secrets de l'app (Settings, puis Secrets) :
+
+```toml
+MISTRAL_API_KEY = "..."
+```
 
 ## Où intervient l'IA
 
@@ -15,7 +21,7 @@ Mistral, et seulement Mistral, à deux endroits : `mistral-ocr-latest` pour lire
 
 Chaque valeur extraite est accompagnée d'une citation. L'application vérifie que cette citation existe vraiment dans le texte OCR (colonne « Ancrage » de l'onglet « Affichage Extraction ») ; une valeur non retrouvée passe en « À vérifier ».
 
-Tous les contrôles sont des règles Python dans `app.py`, fonction `controler` :
+Tous les contrôles sont des règles Python dans `moteur.py`, fonction `controler` :
 
 | Famille | Contrôle |
 |---|---|

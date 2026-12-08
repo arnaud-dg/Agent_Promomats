@@ -1,572 +1,268 @@
 """
 Démo « Contrôle des métadonnées PromoMats » - DATA BOOST
-=========================================================
-Lecture seule : l'agent lit le support (PDF), le compare à l'export PromoMats
-simulé et au référentiel figé, puis affiche le résultat de chaque contrôle.
+Interface Streamlit. La logique (Mistral + contrôles déterministes) est dans moteur.py.
 
-L'IA (Mistral) intervient à deux endroits seulement :
-  1. OCR du PDF (mistral-ocr)
-  2. extraction structurée des informations lues (modèle de chat, sortie JSON)
-Tous les contrôles sont déterministes et codés ci-dessous.
-
-Lancement : python app.py  puis  http://127.0.0.1:5055
-Secrets : fichier .env (voir .env.example), jamais versionné.
+Lancement : streamlit run app.py
 """
 
-import base64
-import calendar
-import hashlib
-import json
 import os
-import re
-import time
-import unicodedata
-import webbrowser
-from datetime import date, datetime
-from pathlib import Path
-from threading import Timer
+from html import escape
 
-import requests
-import yaml
-from dotenv import load_dotenv
-from flask import Flask, abort, jsonify, send_file, send_from_directory
+import streamlit as st
 
-# ---------------------------------------------------------------- configuration
-BASE = Path(__file__).resolve().parent
-load_dotenv(BASE / ".env")
+st.set_page_config(page_title="Contrôle des métadonnées PromoMats · DATA BOOST", layout="wide")
 
-MISTRAL_API_KEY = os.getenv("MISTRAL_API_KEY", "")
-MISTRAL_MODEL = os.getenv("MISTRAL_MODEL", "mistral-medium-latest")
-MISTRAL_OCR_MODEL = os.getenv("MISTRAL_OCR_MODEL", "mistral-ocr-latest")
-MISTRAL_URL = os.getenv("MISTRAL_BASE_URL", "https://api.mistral.ai/v1")
-DOSSIER_SUPPORTS = Path(os.getenv("DOSSIER_SUPPORTS", str(BASE.parent)))
-DATE_REFERENCE = os.getenv("DATE_REFERENCE", "")  # AAAA-MM-JJ, vide = date du jour
-PORT = int(os.getenv("PORT", "5055"))
-PROMPT_VERSION = os.getenv("PROMPT_VERSION", "v2")  # fichier prompts/prompt_extraction_<version>.yaml
+# Secrets Streamlit (Cloud) exposés au moteur comme variables d'environnement, avant son import
+try:
+    for cle, valeur in st.secrets.items():
+        if isinstance(valeur, str):
+            os.environ.setdefault(cle, valeur)
+except Exception:  # pas de secrets.toml en local : le .env suffit
+    pass
 
-DONNEES = BASE / "donnees"
-RESULTATS = BASE / "resultats"
-RESULTATS.mkdir(exist_ok=True)
+import moteur as m  # noqa: E402
 
-app = Flask(__name__, static_folder=None)
+LIB = {"ecart": "Écart", "alerte": "Alerte", "a_verifier": "À vérifier", "piege": "Piège évité", "conforme": "Conforme"}
+LIBP = {"ecart": "Écarts", "alerte": "Alertes", "a_verifier": "À vérifier", "piege": "Pièges évités", "conforme": "Conformes"}
+ORDRE = ["ecart", "alerte", "a_verifier", "piege", "conforme"]
+ETAPES = [("ocr", "Lecture OCR (Mistral)"), ("extraction", "Extraction de données (Mistral)"),
+          ("controles", "Couche de contrôles")]
+FAMILLES = ["Complétude", "Cohérence", "Actualité"]
+
+st.html("""<style>
+@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap');
+:root { --ink:#253246; --ink-2:#5B6780; --ink-3:#8A94A8; --line:#E1E5EE; --paper:#FFFFFF; --ground:#F6F7FA;
+  --blue:#4169E1; --blue-soft:#EBF1FD; --title:#00347A; --grey-soft:#F0F0F0;
+  --ok:#1F9D6B; --ok-soft:#E3F4EC; --warn-soft:#FBF5E0; --ko:#E14169; --ko-soft:#FBE6EB;
+  --sans:"IBM Plex Sans","Segoe UI",system-ui,sans-serif; --mono:"IBM Plex Mono",Consolas,"Courier New",monospace; }
+.db { font-family:var(--sans); color:var(--ink); }
+.db h1 { font-weight:600; color:var(--title); letter-spacing:-0.01em; line-height:1.1; margin:0; font-size:clamp(24px,2.6vw,34px); padding:0; }
+.db .mono { font-family:var(--mono); }
+.db .surtitre { font-size:11px; font-weight:600; letter-spacing:.12em; text-transform:uppercase; color:var(--blue); margin-bottom:6px; }
+.db .sous { color:var(--ink-2); margin-top:6px; font-size:14px; }
+.db .chips { display:flex; gap:8px; flex-wrap:wrap; justify-content:flex-end; }
+.db .chip { font-size:12.5px; padding:5px 10px; border-radius:999px; background:var(--paper); border:1px solid var(--line); color:var(--ink-2); }
+.db .meta-analyse { display:flex; flex-wrap:wrap; gap:6px 24px; font-size:12.5px; color:var(--ink-2); padding-bottom:14px; border-bottom:1px solid var(--line); }
+.db .meta { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:4px 16px; font-size:12.5px; color:var(--ink-2); }
+.db .meta-analyse span, .db .meta span { color:var(--ink); }
+.db .kpis { display:grid; grid-template-columns:repeat(5,1fr); gap:12px; }
+.db .kpi { padding:14px 16px; background:var(--paper); border:1px solid var(--line); border-radius:16px; box-shadow:0 6px 24px rgba(37,50,70,.06); }
+.db .kpi .n { font-size:30px; font-weight:600; font-variant-numeric:tabular-nums; line-height:1.1; }
+.db .kpi .l { font-size:13px; color:var(--ink-2); }
+.db .kpi.ecart .n { color:var(--ko); } .db .kpi.alerte .n { color:#A8860F; } .db .kpi.a_verifier .n { color:var(--ink-2); }
+.db .kpi.piege .n { color:var(--blue); } .db .kpi.conforme .n { color:var(--ok); }
+.db .famille { font-size:11px; font-weight:600; letter-spacing:.12em; text-transform:uppercase; color:var(--blue); background:var(--blue-soft); padding:6px 10px; border-radius:8px; margin:12px 0 4px; }
+.db table { width:100%; border-collapse:collapse; table-layout:fixed; font-size:13px; }
+.db th { text-align:left; font-size:11.5px; font-weight:500; color:var(--ink-3); padding:6px 8px; border-bottom:1px solid var(--line); }
+.db td { padding:9px 8px; vertical-align:top; border:none; }
+.db tr.ctrl-l td { border-top:1px solid var(--line); }
+.db tr.famille-l td { padding:0; }
+.db td.nomc { font-weight:600; }
+.db td.v { font-family:var(--mono); font-size:12px; overflow-wrap:anywhere; }
+.db td.v.vide { color:var(--ink-3); }
+.db .pg { color:var(--blue); font-family:var(--sans); font-size:11px; margin-left:4px; white-space:nowrap; }
+.db .b { display:inline-flex; align-items:center; gap:6px; white-space:nowrap; font-size:11.5px; padding:2px 9px; border-radius:999px; }
+.db .b::before { content:""; width:8px; height:8px; border-radius:50%; background:currentColor; }
+.db .b.ecart { background:var(--ko-soft); color:#A52448; } .db .b.alerte { background:var(--warn-soft); color:#8A6D08; }
+.db .b.a_verifier { background:var(--grey-soft); color:var(--ink-2); } .db .b.piege { background:var(--blue-soft); color:var(--blue); }
+.db .b.conforme { background:var(--ok-soft); color:#156E4B; }
+.db .page-ocr { margin-bottom:18px; }
+.db .page-ocr .num { font-size:11px; font-weight:600; letter-spacing:.12em; text-transform:uppercase; color:var(--blue); margin-bottom:6px; }
+.db .page-ocr pre { margin:0; white-space:pre-wrap; overflow-wrap:anywhere; font-family:var(--mono); font-size:12px; color:var(--ink); background:none; }
+.db.lecture table { font-size:12px; }
+.db.lecture td, .db.lecture th { border-bottom:1px solid var(--line); padding:6px 7px; overflow-wrap:break-word; }
+.db .leg { font-size:12.5px; color:var(--ink-2); margin-bottom:8px; }
+.db .cit { font-family:var(--mono); color:var(--ink-2); }
+.db .ancre-ok { color:var(--ok); } .db .ancre-ko { color:var(--ko); }
+.db.pied { margin-top:26px; text-align:center; font-size:11.5px; color:var(--ink-3); }
+.db.pied .mot { font-weight:600; color:var(--blue); font-size:14px; letter-spacing:.02em; }
+</style>""")
 
 
-def charger_json(chemin):
-    return json.loads(Path(chemin).read_text(encoding="utf-8"))
+def e(t):
+    return escape("" if t is None else str(t))
 
 
-def export_supports():
-    return charger_json(DONNEES / "export_promomats_demo.json")["supports"]
+def fr(iso):
+    if not iso:
+        return "?"
+    a, mo, j = iso[:10].split("-")
+    return f"{j}/{mo}/{a}"
 
 
-def referentiel():
-    return charger_json(DONNEES / "referentiel_fige.json")
+SUPPORTS = m.export_supports()
+REF = m.referentiel()
+CLE = bool(m.MISTRAL_API_KEY)
+if "resultats" not in st.session_state:
+    st.session_state.resultats = {}
+
+# ---------------------------------------------------------------- en-tête
+gauche, droite = st.columns([3, 2], vertical_alignment="top")
+with gauche:
+    st.html('<div class="db"><div class="surtitre">DATA BOOST · cas pratique promotion</div>'
+            '<h1>Contrôle des métadonnées PromoMats</h1>'
+            '<div class="sous">Données sources : 3 supports promotionnels réels, 1 export PromoMats simulé '
+            '(avec des erreurs volontaires), 1 référentiel BDPM figé/daté.</div></div>')
+with droite:
+    b1, b2 = st.columns(2)
+    lancer = b1.button("Lancer l'analyse", type="primary", use_container_width=True)
+    historique = b2.button("Historique des analyses", use_container_width=True,
+                           disabled=not any(m.fichier_resultat(s["ID_Document"], "controles").exists() for s in SUPPORTS))
+    st.html(f'<div class="db chips"><span class="chip">Modèles : {e(m.MISTRAL_OCR_MODEL)} · {e(m.MISTRAL_MODEL)}</span>'
+            f'<span class="chip">Référentiel figé au {fr(REF.get("date_releve"))} · '
+            f'contrôle au {fr(m.aujourd_hui().isoformat())}</span></div>')
+
+if not CLE:
+    st.warning("Clé Mistral absente : renseignez MISTRAL_API_KEY dans le fichier .env (local) "
+               "ou dans les secrets de l'app (Streamlit Cloud). L'historique reste consultable.")
 
 
-def support_par_id(id_doc):
-    for s in export_supports():
-        if s["ID_Document"] == id_doc:
-            return s
-    abort(404, f"Support inconnu : {id_doc}")
+def pied():
+    st.html('<div class="db pied"><div class="mot">{ DATA BOOST }</div>Démo de formation. Supports promotionnels réels et '
+            "publics, réservés aux professionnels de santé ; export PromoMats simulé ; référentiel figé à la date indiquée. "
+            "Ne se substitue ni à la revue MLR ni aux textes officiels.<br>"
+            "© 2026 DATA BOOST · CC BY-NC-ND 4.0 · v1.0 - 05-déc-2026</div>")
 
 
-def aujourd_hui():
-    if DATE_REFERENCE:
-        return datetime.strptime(DATE_REFERENCE, "%Y-%m-%d").date()
-    return date.today()
+# ---------------------------------------------------------------- traitement
+def traiter():
+    resultats, total, fait = {}, len(SUPPORTS) * len(ETAPES), 0
+    barre = st.progress(0.0, text=f"0/{len(SUPPORTS)} documents traités")
+    for col, s in zip(st.columns(len(SUPPORTS)), SUPPORTS):
+        id_doc = s["ID_Document"]
+        with col, st.status(f"{s['Produit_Principal']} · {id_doc}", expanded=True) as statut:
+            etape = "ocr"
+            try:
+                o = m.etape_ocr(id_doc)
+                st.write(f"✓ {ETAPES[0][1]} : {o['pages']} p. · {o['duree']} s")
+                fait += 1
+                barre.progress(fait / total)
+                etape = "extraction"
+                x = m.etape_extraction(id_doc)
+                st.write(f"✓ {ETAPES[1][1]} : {x['ancres']}/{x['champs']} ancrés · {x['duree']} s")
+                fait += 1
+                barre.progress(fait / total)
+                etape = "controles"
+                resultats[id_doc] = m.etape_controles(id_doc)
+                st.write(f"✓ {ETAPES[2][1]} : {len(resultats[id_doc]['lignes'])} contrôles")
+                fait += 1
+                statut.update(state="complete", expanded=False)
+            except Exception as err:
+                st.write(f"! {dict(ETAPES)[etape]} : {err}")
+                statut.update(state="error")
+        barre.progress(fait / total, text=f"{list(SUPPORTS).index(s) + 1}/{len(SUPPORTS)} documents traités")
+    barre.progress(1.0)
+    return resultats
 
 
-# ---------------------------------------------------------------- appels Mistral
-def entetes():
-    if not MISTRAL_API_KEY:
-        raise RuntimeError("MISTRAL_API_KEY absente : créez le fichier .env à partir de .env.example")
-    return {"Authorization": f"Bearer {MISTRAL_API_KEY}", "Content-Type": "application/json"}
+if lancer:
+    st.session_state.resultats = traiter()
+if historique:
+    st.session_state.resultats = {s["ID_Document"]: r for s in SUPPORTS
+                                  if (r := m.charger_resultat(s["ID_Document"], "controles"))}
+
+R_TOUS = st.session_state.resultats
+if not R_TOUS:
+    pied()
+    st.stop()
 
 
-def appel_mistral(chemin_api, corps, timeout=180, essais=3):
-    """POST vers l'API Mistral avec reprise simple sur 429 et 5xx."""
-    for essai in range(1, essais + 1):
-        r = requests.post(f"{MISTRAL_URL}{chemin_api}", headers=entetes(), json=corps, timeout=timeout)
-        if r.status_code == 200:
-            return r.json()
-        if r.status_code in (429, 500, 502, 503) and essai < essais:
-            time.sleep(4 * essai)
+# ---------------------------------------------------------------- affichage
+def meta_analyse(ids):
+    ext = [R_TOUS[i].get("extraction") or {} for i in ids]
+    horo = max((x.get("horodatage") or "" for x in ext), default="")
+    p = next((x["prompt"] for x in ext if x.get("prompt")), None)
+    modeles = " · ".join(dict.fromkeys([m.MISTRAL_OCR_MODEL] + [x.get("modele") for x in ext if x.get("modele")]))
+    items = [
+        ("Analyse du", f"{fr(horo)} à {horo[11:16]}" if horo else "?"),
+        ("Documents analysés", f"{len(ids)}/{len(SUPPORTS)}"),
+        ("Modèles", modeles),
+        ("Prompt", f"{p['fichier']} (v{p['version']}, SHA-256 {p['sha256'][:12]}…)" if p else "non tracé"),
+        ("Référentiel figé au", fr(REF.get("date_releve"))),
+        ("Contrôle au", fr(R_TOUS[ids[0]].get("date_controle"))),
+    ]
+    return '<div class="db meta-analyse">' + "".join(f"<div>{k} : <span>{e(v)}</span></div>" for k, v in items) + "</div>"
+
+
+def cellule(v, p=None):
+    vide = v is None or v == ""
+    lien = f'<span class="pg">p. {e(p)}</span>' if p else ""
+    return f'<td class="v{" vide" if vide else ""}">{"-" if vide else e(v)}{lien}</td>'
+
+
+def tableau_controles(lignes):
+    h = ('<div class="db"><table><colgroup><col style="width:19%"><col style="width:22%"><col style="width:22%">'
+         '<col style="width:22%"><col style="width:15%"></colgroup><thead><tr><th>Contrôle</th><th>Export PromoMats</th>'
+         '<th>Lu dans le support</th><th>Référentiel</th><th>Conformité</th></tr></thead><tbody>')
+    for f in FAMILLES:
+        ls = sorted((l for l in lignes if l["famille"] == f), key=lambda l: ORDRE.index(l["statut"]))
+        if not ls:
             continue
-        raise RuntimeError(f"Mistral {chemin_api} : HTTP {r.status_code} {r.text[:300]}")
+        h += f'<tr class="famille-l"><td colspan="5"><div class="famille">{f}</div></td></tr>'
+        h += "".join(f'<tr class="ctrl-l"><td class="nomc">{e(l["controle"])}</td>{cellule(l["export"])}'
+                     f'{cellule(l["support"], l["page"])}{cellule(l["referentiel"])}'
+                     f'<td><span class="b {l["statut"]}">{LIB[l["statut"]]}</span></td></tr>' for l in ls)
+    return h + "</tbody></table></div>"
 
 
-def ocr_mistral(chemin_pdf):
-    b64 = base64.b64encode(Path(chemin_pdf).read_bytes()).decode("ascii")
-    corps = {
-        "model": MISTRAL_OCR_MODEL,
-        "document": {"type": "document_url", "document_url": f"data:application/pdf;base64,{b64}"},
-        "include_image_base64": False,
-    }
-    rep = appel_mistral("/ocr", corps, timeout=300)
-    # pages renumérotées à partir de 1 pour l'affichage
-    return [{"page": p["index"] + 1, "markdown": p.get("markdown", "")} for p in rep.get("pages", [])]
+def lecture(ext):
+    ex, a = ext.get("extraction") or {}, ext.get("ancrage") or {}
+    rows = ""
+    for k, v in ex.items():
+        if not isinstance(v, dict):
+            continue
+        anc = ('<span class="ancre-ok">✓ retrouvée</span>' if a.get(k) is True
+               else '<span class="ancre-ko">✗ introuvable</span>' if a.get(k) is False else "-")
+        rows += (f'<tr><td>{e(k.replace("_", " "))}</td><td class="mono">{e(v.get("valeur") or "-")}</td>'
+                 f'<td>{"p. " + e(v["page"]) if v.get("page") else "-"}</td>'
+                 f'<td class="cit">{e(v.get("citation"))}</td><td>{anc}</td></tr>')
+    return (f'<div class="db lecture"><div class="leg">Lu par {e(ext.get("modele"))}, le '
+            f'{e((ext.get("horodatage") or "").replace("T", " à "))}</div>'
+            '<table><colgroup><col style="width:18%"><col style="width:22%"><col style="width:8%">'
+            '<col style="width:39%"><col style="width:13%"></colgroup>'
+            f'<tr><th>Champ</th><th>Valeur</th><th>Page</th><th>Citation</th><th>Ancrage</th></tr>{rows}</table></div>')
 
 
-def charger_yaml(chemin):
-    return yaml.safe_load(Path(chemin).read_text(encoding="utf-8"))
+ids = [s["ID_Document"] for s in SUPPORTS if s["ID_Document"] in R_TOUS]
+produits = {s["ID_Document"]: s["Produit_Principal"] for s in SUPPORTS}
 
+with st.container(border=True):
+    st.html(meta_analyse(ids))
+    actif = st.selectbox("Document", ids, format_func=lambda i: f"{produits[i]} · {i}")
+    R = R_TOUS[actif]
+    s = R["support"]
+    st.html(f'<div class="db meta"><div>Titre : <span>{e(s.get("Titre_Support"))}</span></div>'
+            f'<div>Statut PromoMats : <span>{e(s.get("Statut"))}</span></div>'
+            f'<div>Visa (export) : <span class="mono">{e(s.get("Numero_Visa"))}</span></div>'
+            f'<div>Audience : <span>{e(s.get("Audience"))}</span></div>'
+            f'<div>Expiration : <span>{e(s.get("Date_Expiration"))}</span></div></div>')
 
-def prompt_extraction():
-    """Prompt de la version choisie dans le .env, avec sa trace (fichier, version, SHA-256)."""
-    chemin = BASE / "prompts" / f"prompt_extraction_{PROMPT_VERSION}.yaml"
-    contenu = chemin.read_bytes()
-    p = yaml.safe_load(contenu.decode("utf-8"))
-    return p["prompt"], {"fichier": chemin.name, "version": p.get("version"),
-                         "sha256": hashlib.sha256(contenu).hexdigest()}
+    toutes = [l for i in ids for l in R_TOUS[i]["lignes"]]
+    st.html('<div class="db kpis">' + "".join(
+        f'<div class="kpi {k}"><div class="n">{sum(l["statut"] == k for l in toutes)}</div><div class="l">{LIBP[k]}</div></div>'
+        for k in ORDRE) + "</div>")
 
-
-def controles_actifs():
-    """Libellés des contrôles marqués actifs dans controles.yaml."""
-    return {c["libelle"] for c in charger_yaml(BASE / "controles.yaml")["controles"] if c.get("actif")}
-
-
-# Schéma imposé à la sortie du modèle (mode strict de l'API Mistral)
-TEXTE_OU_NUL = {"type": ["string", "null"]}
-PAGE_OU_NUL = {"type": ["integer", "null"]}
-CHAMP = {"type": "object", "additionalProperties": False,
-         "required": ["statut", "valeur", "page", "citation", "autres_occurrences"],
-         "properties": {
-             "statut": {"type": "string", "enum": ["trouve", "absent", "ambigu"]},
-             "valeur": TEXTE_OU_NUL,
-             "page": PAGE_OU_NUL,
-             "citation": TEXTE_OU_NUL,
-             "autres_occurrences": {"type": "array", "items": {
-                 "type": "object", "additionalProperties": False,
-                 "required": ["valeur", "page", "citation"],
-                 "properties": {"valeur": TEXTE_OU_NUL, "page": PAGE_OU_NUL, "citation": TEXTE_OU_NUL}}}}}
-CHAMPS_SIMPLES = ["code_document", "numero_visa", "date_document", "cible", "taux_remboursement",
-                  "prix_public", "agrement_collectivites", "age_minimum_indication", "exploitant"]
-SCHEMA = {"type": "object", "additionalProperties": False,
-          "required": CHAMPS_SIMPLES + ["produits", "limites_lecture"],
-          "properties": {
-              **{k: CHAMP for k in CHAMPS_SIMPLES},
-              "produits": {"type": "array", "items": {
-                  "type": "object", "additionalProperties": False,
-                  "required": ["nom", "role", "dosage_forme", "page"],
-                  "properties": {"nom": TEXTE_OU_NUL, "role": {"type": "string", "enum": ["promu", "cite"]},
-                                 "dosage_forme": TEXTE_OU_NUL, "page": PAGE_OU_NUL}}},
-              "limites_lecture": {"type": "array", "items": {"type": "string"}}}}
-
-
-def extraction_mistral(texte, produit):
-    consigne, trace = prompt_extraction()
-    corps = {
-        "model": MISTRAL_MODEL,
-        "temperature": 0,
-        "random_seed": 42,
-        "response_format": {"type": "json_schema",
-                            "json_schema": {"name": "extraction_support", "schema": SCHEMA, "strict": True}},
-        "messages": [
-            {"role": "system", "content": consigne},
-            {"role": "user", "content": f"Produit à traiter : {produit}\n\n<support>\n{texte}\n</support>"},
-        ],
-    }
-    rep = appel_mistral("/chat/completions", corps)
-    contenu = rep["choices"][0]["message"]["content"]
-    return json.loads(contenu), rep.get("usage", {}), trace
-
-
-# ---------------------------------------------------------------- outils
-def normaliser(txt):
-    """Minuscules, sans accents, espaces réduits : pour l'ancrage des citations."""
-    if txt is None:
-        return ""
-    txt = unicodedata.normalize("NFKD", str(txt))
-    txt = "".join(c for c in txt if not unicodedata.combining(c))
-    txt = re.sub(r"[*_`#>|]", " ", txt)  # balises markdown de l'OCR
-    return re.sub(r"\s+", " ", txt).strip().lower()
-
-
-def normaliser_visa(v):
-    return re.sub(r"\s+", "", v or "").upper()
-
-
-def lire_taux(txt):
-    """'65 %' -> 65 ; 'non remboursé' -> 0 ; sinon None."""
-    if txt is None:
-        return None
-    t = normaliser(txt)
-    if "non rembours" in t:
-        return 0
-    m = re.search(r"(\d{2,3})\s*%", t)
-    return int(m.group(1)) if m else None
-
-
-def lire_prix(txt):
-    if txt in (None, ""):
-        return None
-    if isinstance(txt, (int, float)):
-        return float(txt)
-    m = re.search(r"(\d+(?:[.,]\d+)?)", str(txt))
-    return float(m.group(1).replace(",", ".")) if m else None
-
-
-RE_VISA = re.compile(r"(\d{2})/(\d{2})/(\d{7,8})/(PM|GP)/(\d{3})(/F\d{2})?")
-
-
-def visa_canonique(visa):
-    """Partie normalisée du visa (sans mention de version type « V1 »), ou None."""
-    m = RE_VISA.search(normaliser_visa(visa))
-    return m.group(0) if m else None
-
-
-def decoder_visa(visa):
-    """Retourne (date_depot, cis, type) ou None si le format n'est pas reconnu."""
-    m = RE_VISA.search(normaliser_visa(visa))
-    if not m:
-        return None
-    annee, mois = 2000 + int(m.group(1)), int(m.group(2))
-    return date(annee, mois, 1), m.group(3), m.group(4)
-
-
-def fin_validite_visa(date_depot):
-    """Estimation : fin du mois de dépôt + 2 mois d'instruction ANSM + 2 ans de validité."""
-    mois = date_depot.month + 2
-    annee = date_depot.year + 2 + (mois - 1) // 12
-    mois = (mois - 1) % 12 + 1
-    return date(annee, mois, calendar.monthrange(annee, mois)[1])
-
-
-def ancrage(champ, pages):
-    """Vérifie que la citation donnée par le modèle existe vraiment dans le texte OCR."""
-    if not isinstance(champ, dict) or not champ.get("citation"):
-        return None
-    cit = normaliser(champ["citation"])
-    if not cit:
-        return None
-    textes = {p["page"]: normaliser(p["markdown"]) for p in pages}
-    page = champ.get("page")
-    if page in textes and cit in textes[page]:
-        return True
-    return any(cit in t for t in textes.values())
-
-
-def age_en_mois(txt):
-    """'à partir de 6 semaines' -> 1.5 ; 'de la naissance' -> 0 ; '2 ans' -> 24 ; sinon None."""
-    t = normaliser(txt)
-    if not t:
-        return None
-    if "naissance" in t:
-        return 0.0
-    m = re.search(r"(\d+(?:[.,]\d+)?)\s*(semaine|mois|an)", t)
-    if not m:
-        return None
-    n = float(m.group(1).replace(",", "."))
-    return {"semaine": n / 4, "mois": n, "an": n * 12}[m.group(2)]  # convention du référentiel : 6 semaines = 1.5
-
-
-def val(champ):
-    return champ.get("valeur") if isinstance(champ, dict) else None
-
-
-def page(champ):
-    return champ.get("page") if isinstance(champ, dict) else None
-
-
-def euros(x):
-    return f"{x:,.2f} €".replace(",", " ").replace(".", ",")
-
-
-def duree_mois(m):
-    m = float(m)
-    if m < 2:
-        return f"{round(m * 52 / 12)} semaines"
-    return f"{m:g} mois" if m < 24 else f"{m / 12:g} ans"
-
-
-def ligne(famille, controle, export, support, ref, statut, explication, page_support=None, champ=None):
-    """champ : valeur lue par le modèle ; si elle est ambiguë, le relecteur tranche."""
-    if isinstance(champ, dict) and champ.get("statut") == "ambigu":
-        occ = [champ] + (champ.get("autres_occurrences") or [])
-        liste = " ; ".join(f"« {o.get('valeur')} » (p. {o.get('page') or '?'})" for o in occ)
-        statut, explication = "a_verifier", f"Plusieurs valeurs différentes lues dans le support : {liste}. Au relecteur de trancher."
-    return {
-        "famille": famille, "controle": controle,
-        "export": export, "support": support, "referentiel": ref,
-        "page": page_support, "statut": statut, "explication": explication,
-    }
-
-
-# ---------------------------------------------------------------- contrôles déterministes
-CHAMPS_OBLIGATOIRES = ["Titre_Support", "Type_Support", "Produit_Principal", "CIS_Produits", "Pays",
-                       "Audience", "Canal", "Statut", "Date_Approbation", "Date_Expiration",
-                       "Numero_Visa", "Date_RCP_Reference"]
-
-
-def controler(support, extraction, pages):
-    ref = referentiel()["specialites"]
-    jour = aujourd_hui()
-    lignes = []
-
-    # --- 1. Complétude de l'export
-    manquants = [c for c in CHAMPS_OBLIGATOIRES if not support.get(c)]
-    lignes.append(ligne(
-        "Complétude", "Champs obligatoires de l'export",
-        f"{len(CHAMPS_OBLIGATOIRES) - len(manquants)}/{len(CHAMPS_OBLIGATOIRES)} renseignés", None, None,
-        "alerte" if manquants else "conforme",
-        ("Champ(s) vide(s) : " + ", ".join(manquants)) if manquants else "Tous les champs obligatoires sont renseignés."))
-
-    # --- 2. Cohérence export / support lu
-    visa_lu = val(extraction.get("numero_visa"))
-    visa_ex = support.get("Numero_Visa")
-    ancre_visa = ancrage(extraction.get("numero_visa"), pages)
-    if not visa_lu:
-        st, ex = "a_verifier", "Aucun numéro de visa trouvé dans le support : vérification visuelle nécessaire."
-    elif visa_canonique(visa_lu) and visa_canonique(visa_lu) == visa_canonique(visa_ex):
-        st, ex = "conforme", "Le numéro de visa de l'export est identique à celui imprimé sur le support."
-    else:
-        st, ex = "ecart", "Le numéro de visa de l'export diffère de celui imprimé sur le support."
-        dec_ex, dec_lu = decoder_visa(visa_ex), decoder_visa(visa_lu)
-        if dec_ex and dec_lu and dec_ex[1] != dec_lu[1]:
-            inconnu = dec_ex[1] not in referentiel()["specialites"]
-            ex += (f" Le CIS saisi dans PromoMats ({dec_ex[1]}) diffère du CIS imprimé ({dec_lu[1]})"
-                   + (" et n'existe pas dans le référentiel : erreur de saisie probable." if inconnu else "."))
-    if visa_lu and ancre_visa is False:
-        st, ex = "a_verifier", "La citation fournie par le modèle n'a pas été retrouvée dans le texte OCR : valeur non ancrée, à vérifier."
-    lignes.append(ligne("Cohérence", "Numéro de visa", visa_ex, visa_lu, None, st, ex, page(extraction.get("numero_visa")),
-                        extraction.get("numero_visa")))
-
-    code_lu = val(extraction.get("code_document"))
-    if not code_lu:
-        st, ex = "a_verifier", "Code document non trouvé dans le support."
-    elif re.search(rf"(?<![A-Z0-9]){re.escape(normaliser_visa(support['ID_Document']))}(?![A-Z0-9])", normaliser_visa(code_lu)):
-        st, ex = "conforme", "Le code imprimé contient l'identifiant du document dans PromoMats."
-    else:
-        st, ex = "ecart", "Le code imprimé ne correspond pas à l'identifiant du document dans PromoMats."
-    lignes.append(ligne("Cohérence", "Code document", support["ID_Document"], code_lu, None, st, ex,
-                        page(extraction.get("code_document")), extraction.get("code_document")))
-
-    promus = [p for p in extraction.get("produits", []) if isinstance(p, dict) and p.get("role", "promu") == "promu"]
-    noms_lus = [normaliser(p.get("nom")) for p in promus]
-    produit_ok = any(normaliser(support["Produit_Principal"]) in n for n in noms_lus)
-    lignes.append(ligne(
-        "Cohérence", "Produit promu", support["Produit_Principal"],
-        ", ".join(p.get("nom") or "" for p in promus) or None, None,
-        "conforme" if produit_ok else "ecart",
-        "Le produit principal de l'export est bien celui du support." if produit_ok
-        else "Le produit principal de l'export n'apparaît pas dans le support."))
-
-    # CIS du visa : piège classique quand le support couvre plusieurs spécialités
-    visa_dec = decoder_visa(visa_lu) or decoder_visa(visa_ex)
-    cis_export = support.get("CIS_Produits", [])
-    if visa_dec:
-        cis_visa = visa_dec[1]
-        if cis_visa not in ref:
-            st, ex = "ecart", f"Le CIS {cis_visa} porté par le visa n'existe pas dans le référentiel."
-        elif cis_visa in cis_export and len(cis_export) > 1:
-            st, ex = "piege", (f"Le visa ne porte qu'un CIS ({cis_visa}) alors que le support couvre {len(cis_export)} spécialités. "
-                               "Conforme à la règle ANSM « un seul CIS même si plusieurs spécialités » : pas d'alerte.")
-        elif cis_visa in cis_export:
-            st, ex = "conforme", f"Le CIS du visa correspond à la spécialité déclarée ({ref[cis_visa]['denomination'][:60]})."
-        else:
-            st, ex = "ecart", "Le CIS du visa ne correspond à aucune spécialité déclarée dans l'export."
-        lignes.append(ligne("Cohérence", "CIS du visa / spécialités déclarées", ", ".join(cis_export), cis_visa,
-                            ref.get(cis_visa, {}).get("denomination"), st, ex))
-
-    # --- 3. Actualité : support et export comparés au référentiel
-    cis_principal = cis_export[0] if cis_export else None
-    r = ref.get(cis_principal, {})
-
-    lignes.append(ligne(
-        "Actualité", "Statut de l'AMM", None, None, r.get("statut_amm"),
-        "conforme" if r.get("statut_amm") == "Valide" else "ecart",
-        f"AMM {r.get('statut_amm', 'inconnue')} pour le CIS {cis_principal}."))
-
-    taux_lu = lire_taux(val(extraction.get("taux_remboursement")))
-    taux_ex = lire_taux(support.get("Taux_Remboursement"))
-    taux_ref = lire_taux(r.get("taux_remboursement"))
-    if taux_ref is None:
-        st, ex = "a_verifier", "Taux de remboursement absent du référentiel figé : vérifier au Journal officiel."
-    elif taux_lu is None:
-        st, ex = "a_verifier", "Aucune mention de remboursement lue dans le support."
-    elif taux_lu == taux_ref:
-        st, ex = "conforme", "La mention de remboursement du support est à jour."
-    else:
-        st = "ecart"
-        ex = (f"Le support indique {val(extraction.get('taux_remboursement'))}, le référentiel {r.get('taux_remboursement')}. "
-              "Changement de prise en charge depuis la diffusion : support à mettre à jour ou à retirer (cas « listes positives »).")
-        if taux_ex is not None and taux_ex != taux_ref:
-            ex += " L'export PromoMats reprend la valeur obsolète."
-    lignes.append(ligne("Actualité", "Taux de remboursement", support.get("Taux_Remboursement"),
-                        val(extraction.get("taux_remboursement")), r.get("taux_remboursement"), st, ex,
-                        page(extraction.get("taux_remboursement")), extraction.get("taux_remboursement")))
-
-    prix_lu = lire_prix(val(extraction.get("prix_public")))
-    if prix_lu is not None and r.get("prix_hors_honoraire") is not None:
-        if abs(prix_lu - r["prix_hors_honoraire"]) < 0.01:
-            st = "piege" if r.get("honoraire_dispensation") else "conforme"
-            ex = (f"Le référentiel affiche {euros(r['prix_honoraire_compris'])} honoraire compris, soit "
-                  f"{euros(r['prix_hors_honoraire'])} + {euros(r['honoraire_dispensation'])} d'honoraire de dispensation. "
-                  "Le prix imprimé est hors honoraire : pas d'écart.")
-        else:
-            st, ex = "ecart", f"Prix imprimé {euros(prix_lu)} différent du prix hors honoraire du référentiel ({euros(r['prix_hors_honoraire'])})."
-        lignes.append(ligne("Actualité", "Prix public", support.get("Prix_Public") or None, euros(prix_lu),
-                            f"{euros(r['prix_honoraire_compris'])} honoraire compris", st, ex,
-                            page(extraction.get("prix_public")), extraction.get("prix_public")))
-
-    if visa_dec:
-        fin = fin_validite_visa(visa_dec[0])
-        approuve = "approuv" in normaliser(support.get("Statut"))
-        if fin < jour and approuve:
-            st, ex = "ecart", (f"Visa déposé en {visa_dec[0]:%m/%Y}, validité estimée jusqu'au {fin:%d/%m/%Y}, dépassée, "
-                               "alors que le statut PromoMats est « Approuvé pour diffusion ». Retrait ou renouvellement à décider.")
-        elif fin < jour:
-            st, ex = "conforme", f"Visa échu le {fin:%d/%m/%Y} (estimation), support déjà retiré."
-        elif (fin - jour).days < 90:
-            st, ex = "alerte", f"Visa à échéance le {fin:%d/%m/%Y} (estimation) : anticiper le renouvellement."
-        else:
-            st, ex = "conforme", f"Visa valide jusqu'au {fin:%d/%m/%Y} environ (estimation : dépôt + instruction + 2 ans)."
-        lignes.append(ligne("Actualité", "Validité du visa", support.get("Statut"), f"dépôt {visa_dec[0]:%m/%Y}",
-                            f"fin estimée {fin:%d/%m/%Y}", st, ex))
-
-        try:
-            exp = datetime.strptime(support.get("Date_Expiration", ""), "%Y-%m-%d").date()
-            if exp > fin:
-                st, ex = "ecart", (f"Date d'expiration PromoMats ({exp:%d/%m/%Y}) postérieure à la fin de validité estimée du visa "
-                                   f"({fin:%d/%m/%Y}) : le vault laisserait le support en diffusion sans visa.")
-            elif exp < jour and approuve:
-                st, ex = "ecart", f"Date d'expiration PromoMats dépassée ({exp:%d/%m/%Y}) mais statut toujours « Approuvé pour diffusion »."
+    vue, panneau = st.columns([1, 1.3])
+    with vue:
+        t_pdf, t_ocr, t_ext = st.tabs(["Affichage pdf", "Affichage OCR", "Affichage Extraction"])
+        with t_pdf:
+            chemin = m.DOSSIER_SUPPORTS / s["Fichier"]
+            if chemin.exists():
+                st.caption(f"Support {actif} · les numéros de page cités renvoient à ce PDF")
+                st.pdf(str(chemin), height=800, key=f"pdf-{actif}")
             else:
-                st, ex = "conforme", "Date d'expiration PromoMats cohérente avec la validité du visa."
-            lignes.append(ligne("Actualité", "Date d'expiration PromoMats", support.get("Date_Expiration"), None,
-                                f"≤ {fin:%d/%m/%Y}", st, ex))
-        except ValueError:
-            pass
+                st.error(f"PDF introuvable : {chemin.name}")
+        with t_ocr, st.container(height=800):
+            pages = m.charger_resultat(actif, "ocr")
+            if pages:
+                st.html('<div class="db">' + "".join(
+                    f'<div class="page-ocr"><div class="num">Page {p["page"]}</div><pre>{e(p["markdown"])}</pre></div>'
+                    for p in pages) + "</div>")
+            else:
+                st.info("Aucun texte OCR enregistré pour ce support.")
+        with t_ext, st.container(height=800):
+            st.html(lecture(R.get("extraction") or {}))
+    with panneau:
+        st.html(tableau_controles(R["lignes"]))
 
-    if r.get("rcp_en_vigueur"):
-        rcp_ex = support.get("Date_RCP_Reference")
-        st, ex = "conforme", "RCP de référence à jour."
-        if rcp_ex and rcp_ex < r["rcp_en_vigueur"]:
-            st = "alerte"
-            ex = f"RCP de référence du support ({rcp_ex}) antérieur au RCP en vigueur ({r['rcp_en_vigueur']}). " + " ".join(r.get("evenements", []))
-        lignes.append(ligne("Actualité", "Version du RCP de référence", rcp_ex, None, r["rcp_en_vigueur"], st, ex))
-
-    age_lu = extraction.get("age_minimum_indication", {}) or {}
-    mois_lu = age_en_mois(age_lu.get("valeur"))
-    if r.get("age_minimum_indication_mois") is not None and mois_lu is not None:
-        if mois_lu > r["age_minimum_indication_mois"]:
-            st, ex = "alerte", (f"Le support indique « {age_lu.get('valeur')} », "
-                                f"l'AMM en vigueur couvre désormais dès {duree_mois(r['age_minimum_indication_mois'])}. "
-                                "Support incomplet au regard du RCP actuel : revue MLR à décider.")
-        else:
-            st, ex = "conforme", "Population de l'indication cohérente avec l'AMM en vigueur."
-        lignes.append(ligne("Actualité", "Population de l'indication", None, age_lu.get("valeur"),
-                            f"dès {duree_mois(r['age_minimum_indication_mois'])}", st, ex, age_lu.get("page"), age_lu))
-
-    exploitant = val(extraction.get("exploitant"))
-    if exploitant and r.get("titulaire"):
-        if normaliser(r["titulaire"])[:10] in normaliser(exploitant):
-            st, ex = "conforme", "Exploitant du support identique au titulaire de l'AMM."
-        else:
-            st, ex = "piege", ("Le support nomme l'exploitant, la BDPM le titulaire de l'AMM : deux rôles distincts, "
-                               "la différence n'est pas une anomalie.")
-        lignes.append(ligne("Cohérence", "Laboratoire", None, exploitant, r["titulaire"], st, ex,
-                            page(extraction.get("exploitant")), extraction.get("exploitant")))
-
-    actifs = controles_actifs()
-    return [l for l in lignes if l["controle"] in actifs]
-
-
-# ---------------------------------------------------------------- étapes de l'analyse
-def fichier_resultat(id_doc, etape):
-    return RESULTATS / f"{id_doc}_{etape}.json"
-
-
-def texte_pour_extraction(support, pages):
-    utiles = support.get("Pages_Utiles") or [p["page"] for p in pages]
-    return "\n\n".join(f"=== PAGE {p['page']} ===\n{p['markdown']}" for p in pages if p["page"] in utiles)
-
-
-@app.post("/api/ocr/<id_doc>")
-def api_ocr(id_doc):
-    s = support_par_id(id_doc)
-    chemin = DOSSIER_SUPPORTS / s["Fichier"]
-    if not chemin.exists():
-        return jsonify(erreur=f"PDF introuvable : {chemin}"), 404
-    t0 = time.time()
-    pages = ocr_mistral(chemin)
-    fichier_resultat(id_doc, "ocr").write_text(json.dumps(pages, ensure_ascii=False, indent=1), encoding="utf-8")
-    return jsonify(pages=len(pages), caracteres=sum(len(p["markdown"]) for p in pages), duree=round(time.time() - t0, 1))
-
-
-@app.post("/api/extraction/<id_doc>")
-def api_extraction(id_doc):
-    s = support_par_id(id_doc)
-    pages = charger_json(fichier_resultat(id_doc, "ocr"))
-    t0 = time.time()
-    extraction, usage, trace_prompt = extraction_mistral(texte_pour_extraction(s, pages), s["Produit_Principal"])
-    ancres = {k: ancrage(v, pages) for k, v in extraction.items() if isinstance(v, dict) and "citation" in v}
-    sortie = {"modele": MISTRAL_MODEL, "prompt": trace_prompt,
-              "horodatage": datetime.now().isoformat(timespec="seconds"),
-              "extraction": extraction, "ancrage": ancres, "usage": usage}
-    fichier_resultat(id_doc, "extraction").write_text(json.dumps(sortie, ensure_ascii=False, indent=1), encoding="utf-8")
-    nb_ancres = sum(1 for a in ancres.values() if a)
-    return jsonify(champs=len(ancres), ancres=nb_ancres, duree=round(time.time() - t0, 1))
-
-
-@app.post("/api/controles/<id_doc>")
-def api_controles(id_doc):
-    s = support_par_id(id_doc)
-    pages = charger_json(fichier_resultat(id_doc, "ocr"))
-    ext = charger_json(fichier_resultat(id_doc, "extraction"))
-    lignes = controler(s, ext["extraction"], pages)
-    sortie = {"support": s, "lignes": lignes, "extraction": ext, "date_controle": aujourd_hui().isoformat()}
-    fichier_resultat(id_doc, "controles").write_text(json.dumps(sortie, ensure_ascii=False, indent=1), encoding="utf-8")
-    return jsonify(sortie)
-
-
-@app.get("/api/ocr/<id_doc>")
-def api_ocr_texte(id_doc):
-    f = fichier_resultat(id_doc, "ocr")
-    if not f.exists():
-        return jsonify(erreur="Aucun texte OCR enregistré pour ce support."), 404
-    return jsonify(pages=charger_json(f))
-
-
-@app.get("/api/resultats/<id_doc>")
-def api_resultats(id_doc):
-    f = fichier_resultat(id_doc, "controles")
-    if not f.exists():
-        return jsonify(erreur="Aucune analyse enregistrée pour ce support."), 404
-    return jsonify(charger_json(f))
-
-
-@app.get("/api/supports")
-def api_supports():
-    return jsonify(
-        supports=[{"id": s["ID_Document"], "titre": s["Titre_Support"], "produit": s["Produit_Principal"],
-                   "page": (s.get("Pages_Utiles") or [1])[0],
-                   "analyse_disponible": fichier_resultat(s["ID_Document"], "controles").exists()}
-                  for s in export_supports()],
-        cle_presente=bool(MISTRAL_API_KEY), modele=MISTRAL_MODEL, modele_ocr=MISTRAL_OCR_MODEL,
-        date_referentiel=referentiel().get("date_releve"), date_controle=aujourd_hui().isoformat())
-
-
-@app.get("/pdf/<id_doc>")
-def pdf(id_doc):
-    s = support_par_id(id_doc)
-    chemin = DOSSIER_SUPPORTS / s["Fichier"]
-    if not chemin.exists():
-        abort(404)
-    return send_file(chemin, mimetype="application/pdf")
-
-
-@app.get("/")
-def accueil():
-    return send_from_directory(BASE / "static", "index.html")
-
-
-@app.errorhandler(Exception)
-def erreur(e):
-    code = getattr(e, "code", 500)
-    return jsonify(erreur=str(getattr(e, "description", e))), code if isinstance(code, int) else 500
-
-
-if __name__ == "__main__":
-    Timer(1.2, lambda: webbrowser.open(f"http://127.0.0.1:{PORT}")).start()
-    app.run(host="127.0.0.1", port=PORT, debug=False)
+pied()
